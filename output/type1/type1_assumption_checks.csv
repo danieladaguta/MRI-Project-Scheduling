@@ -1,0 +1,4 @@
+"check","statistic","p_value","note"
+"Durations normal (Shapiro-Wilk)",0.994995507089874,0.304375691119515,""
+"Inter-arrivals exponential (Kolmogorov-Smirnov)",0.0608931742941144,0.143719867996499,""
+"Daily counts Poisson (dispersion test)",12.6797752808989,0.218606244991995,"variance / mean = 0.63 (Poisson: 1)"
