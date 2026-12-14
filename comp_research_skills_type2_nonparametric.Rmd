@@ -1,0 +1,317 @@
+---
+title: "Type 2 patients: descriptive and bootstrap analysis"
+output: html_notebook
+---
+
+This notebook analyses the MRI scan records of **Type 2** patients only
+(scan duration and interarrival times); the Type 1 patients are not part of
+this analysis (see `comp_research_skills_type1_parametric.R`). Paths and the
+working-hour clock follow that script and `make_csv_part_files.R`: the data
+are read from `ScanRecords.csv` in the project root, and every figure and
+table is saved to `output/type2/`.
+
+# Setup
+
+```{r setup, message = FALSE}
+library(readr)
+library(dplyr)
+
+# Same project paths and clock as comp_research_skills_type1_parametric.R
+project_root <- if (requireNamespace("here", quietly = TRUE)) here::here() else getwd()
+data_path    <- file.path(project_root, "ScanRecords.csv")
+output_dir   <- file.path(project_root, "output", "type2")
+opening_hour <- 8   # calls can be made from 8:00 ...
+hours_open   <- 9   # ... until 17:00, so 9 working hours per day
+
+dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+B    <- 10000   # bootstrap replications
+SEED <- 123
+```
+
+## Helpers
+
+```{r helpers}
+# Draw a plot in the notebook AND save it as a PDF in output/type2/
+save_plot <- function(file, plot_fun, width = 8, height = 4.5) {
+  plot_fun()
+  pdf(file.path(output_dir, file), width = width, height = height)
+  plot_fun()
+  invisible(dev.off())
+}
+
+# Write a numeric matrix/data frame as a LaTeX tabular (body only, booktabs)
+write_tex_table <- function(df, file, digits = 3) {
+  df  <- as.data.frame(df)
+  num <- vapply(df, is.numeric, logical(1))
+  df[num] <- lapply(df[num], formatC, format = "f", digits = digits)
+  lines <- c(
+    paste0("\\begin{tabular}{l", strrep("r", ncol(df)), "}"),
+    "\\toprule",
+    paste(c("", colnames(df)), collapse = " & ") |> paste("\\\\"),
+    "\\midrule",
+    paste(rownames(df), apply(df, 1, paste, collapse = " & "), sep = " & ") |>
+      paste("\\\\"),
+    "\\bottomrule",
+    "\\end{tabular}"
+  )
+  writeLines(lines, file.path(output_dir, file))
+}
+
+# Statistics we bootstrap
+stats_fun <- function(x) {
+  c(mean   = mean(x),
+    median = median(x),
+    q5     = unname(quantile(x, 0.05)),
+    q25    = unname(quantile(x, 0.25)),
+    q75    = unname(quantile(x, 0.75)),
+    q95    = unname(quantile(x, 0.95)))
+}
+
+stat_labels <- c(mean = "Mean", median = "Median",
+                 q5  = "5th percentile",  q25 = "25th percentile",
+                 q75 = "75th percentile", q95 = "95th percentile")
+
+# Non-parametric (iid) bootstrap of stats_fun with 95% percentile CIs
+boot_stats <- function(x, B, seed = SEED) {
+  set.seed(seed)
+  x.star <- t(replicate(B, stats_fun(sample(x, length(x), replace = TRUE))))
+  list(star = x.star,
+       obs  = stats_fun(x),
+       se   = apply(x.star, 2, sd),
+       ci   = apply(x.star, 2, quantile, probs = c(0.025, 0.975)))
+}
+
+# 2x3 panel of bootstrap distributions: red = estimate, blue = 95% CI
+plot_boot <- function(bs, xlab) {
+  op <- par(mfrow = c(2, 3), cex.main = 0.9, mar = c(4.5, 4, 2, 1))
+  on.exit(par(op))
+  for (stat in colnames(bs$star)) {
+    hist(bs$star[, stat], breaks = 50, main = stat_labels[stat],
+         xlab = xlab, col = "grey60", border = NA)
+    abline(v = bs$obs[stat], col = "red",  lwd = 3)
+    abline(v = bs$ci[, stat], col = "blue", lwd = 2, lty = 2)
+  }
+}
+
+boot_table <- function(bs) {
+  tab <- rbind(Estimate = bs$obs, `Bootstrap SE` = bs$se,
+               `2.5\\%` = bs$ci[1, ], `97.5\\%` = bs$ci[2, ])
+  colnames(tab) <- stat_labels[colnames(tab)]
+  t(tab)   # one row per statistic
+}
+```
+
+# Data
+
+The data file holds both patient types; only the Type 2 records are kept.
+
+```{r data}
+ScanRecords <- read_csv(data_path, show_col_types = FALSE)
+type2 <- ScanRecords |> filter(PatientType == "Type 2")
+rm(ScanRecords)                       # nothing below uses the Type 1 records
+summary(type2)
+stopifnot(sum(is.na(type2)) == 0)     # no missing values
+```
+
+## Summary of Type 2 patients
+```{r summary-table}
+summary_tab <- type2 |>
+  summarise(n = n(),
+            across(c(Time, Duration), list(mean = mean, sd = sd)))
+summary_tab
+
+tex_tab <- as.data.frame(summary_tab)
+rownames(tex_tab) <- "Type 2"
+colnames(tex_tab) <- c("$n$", "Arrival mean", "Arrival sd",
+                       "Duration mean", "Duration sd")
+tex_tab$`$n$` <- as.character(tex_tab$`$n$`)   # print n without decimals
+write_tex_table(tex_tab, "tab_summary.tex")
+```
+
+# Duration and interarrival times
+
+Interarrival times are the gaps between consecutive Type 2 arrivals **on the
+same day** (the gap from one day's last call to the next day's first is not
+an interarrival time).
+
+```{r type2-data}
+duration2 <- type2$Duration
+
+interarrival2 <- type2 |>
+  arrange(Date, Time) |>
+  group_by(Date) |>
+  mutate(gap = Time - lag(Time)) |>
+  filter(!is.na(gap)) |>
+  pull(gap)
+
+c(n_duration = length(duration2), n_interarrival = length(interarrival2))
+```
+
+## Empirical CDFs
+
+```{r ecdf-plot}
+save_plot("fig_ecdf_type2.pdf", function() {
+  op <- par(mfrow = c(1, 2)); on.exit(par(op))
+  plot(ecdf(duration2), main = "Scan duration (Type 2)",
+       xlab = "Duration (hours)", ylab = "F(x)")
+  plot(ecdf(interarrival2), main = "Interarrival time (Type 2)",
+       xlab = "Interarrival time (hours)", ylab = "F(x)")
+}, height = 3.2)
+```
+
+## Bootstrap: scan duration
+
+```{r boot-duration}
+bs_dur <- boot_stats(duration2, B)
+save_plot("fig_boot_duration_type2.pdf",
+          function() plot_boot(bs_dur, "Duration (hours)"), height = 4.6)
+write_tex_table(boot_table(bs_dur), "tab_boot_duration.tex")
+round(boot_table(bs_dur), 3)
+```
+
+## Bootstrap: interarrival time
+
+```{r boot-interarrival}
+bs_ia <- boot_stats(interarrival2, B)
+save_plot("fig_boot_interarrival_type2.pdf",
+          function() plot_boot(bs_ia, "Interarrival time (hours)"), height = 4.6)
+write_tex_table(boot_table(bs_ia), "tab_boot_interarrival.tex")
+round(boot_table(bs_ia), 3)
+```
+
+## Relation between time and duration
+```{r type2-time-duration}
+Cor <- type2 |> summarise(cor = cor(Time, Duration))
+Cor # very little correlation
+```
+
+```{r type2-duration-per-hour}
+DurationPerHour <- type2 |>
+  mutate(Hour = floor(Time)) |>
+  group_by(Hour) |>
+  summarise(
+    n             = n(),
+    mean_duration = mean(Duration),
+    sd_duration   = sd(Duration),
+    .groups = "drop"
+  )
+DurationPerHour
+```
+
+
+# Resampling Type 2 data as simulation input
+
+
+## Interarrival times on the working-hour clock
+
+The case (Section 4) says to assume that no time passes outside working
+hours: a call at 16:45 and the next one at 8:15 the next day are half an hour
+apart. The interarrival times used above leave these overnight gaps out, so
+for the simulation input we compute them on a continuous working-hour clock
+(`hours_open` = 9 hours per day, 8:00 to 17:00). This adds the 20 overnight gaps (208 gaps
+in total instead of 188).
+
+```{r type2-clock}
+work_days <- sort(unique(type2$Date))   # all 21 working days (each has Type 2 calls)
+stopifnot(length(work_days) == 21)
+
+type2_clock <- type2 |>
+  arrange(Date, Time) |>
+  mutate(clock = (match(Date, work_days) - 1) * hours_open + (Time - opening_hour))
+
+interarrival2_clock <- diff(type2_clock$clock)
+
+rbind(`same day only (above)` = stats_fun(interarrival2),
+      `working-hour clock`    = stats_fun(interarrival2_clock)) |> round(3)
+c(n_same_day = length(interarrival2), n_clock = length(interarrival2_clock))
+```
+```{r}
+stats_fun(interarrival2_clock)
+```
+
+These are the Type 2 values `make_csv_part_files.R` writes to
+`output/partI_type2_samples.csv` for the simulation. Check that both give the
+same numbers, in the same order:
+
+```{r type2-check-inputs}
+samples_file <- file.path(project_root, "output", "partI_type2_samples.csv")
+if (file.exists(samples_file)) {
+  samples <- read.csv(samples_file)
+  stopifnot(
+    isTRUE(all.equal(samples$value[samples$kind == "interarrival"], interarrival2_clock)),
+    isTRUE(all.equal(samples$value[samples$kind == "duration"],     type2_clock$Duration)))
+  "partI_type2_samples.csv matches this notebook"
+} else {
+  "partI_type2_samples.csv not found: run make_csv_part_files.R first"
+}
+```
+
+check any autocorrelation between duration and the interarrival period.
+
+```{r type2-acf}
+save_plot("fig_acf_type2.pdf", function() {
+  op <- par(mfrow = c(1, 2)); on.exit(par(op))
+  acf(duration2, main = "Scan duration (Type 2)")
+  acf(interarrival2_clock, main = "Interarrival time (Type 2)")
+}, height = 3.2)
+```
+
+## Generator of Type 2 calls
+
+`gen_type2_calls()` creates new call records: it draws interarrival times
+from `ia_pool` and scan durations from `dur_pool`, both with replacement,
+and maps the working-hour clock back to a day and a time of day. It shows how
+the simulation should use the Type 2 inputs; the simulation itself is not
+part of this notebook. By default the pools are the observed data (plain
+empirical resampling); for input uncertainty, pass a bootstrap resample of
+the data instead.
+
+```{r type2-generator}
+gen_type2_calls <- function(n_days,
+                            ia_pool  = interarrival2_clock,
+                            dur_pool = duration2) {
+  horizon <- n_days * hours_open
+  # draw enough gaps to cover the horizon, then cut off
+  n_draw  <- ceiling(1.5 * horizon / mean(ia_pool)) + 50
+  clock   <- cumsum(sample(ia_pool, n_draw, replace = TRUE))
+  while (max(clock) < horizon) {                     # rarely needed
+    clock <- c(clock, max(clock) +
+                 cumsum(sample(ia_pool, n_draw, replace = TRUE)))
+  }
+  clock <- clock[clock < horizon]
+  data.frame(day      = clock %/% hours_open + 1,
+             time     = opening_hour + clock %% hours_open,
+             duration = sample(dur_pool, length(clock), replace = TRUE))
+}
+```
+
+Check: does generated data look like the real data? We compare the number of
+Type 2 calls per day and the scan-duration quantiles for 10,000 simulated
+days with the 21 observed days.
+
+```{r type2-generator-check}
+set.seed(SEED)
+sim_calls <- gen_type2_calls(10000)
+
+obs_per_day <- as.vector(table(factor(type2$Date, levels = work_days)))
+sim_per_day <- tabulate(sim_calls$day, nbins = 10000)
+
+rbind(observed  = c(mean = mean(obs_per_day), sd = sd(obs_per_day),
+                    min = min(obs_per_day), max = max(obs_per_day)),
+      simulated = c(mean = mean(sim_per_day), sd = sd(sim_per_day),
+                    min = min(sim_per_day), max = max(sim_per_day))) |>
+  round(2)
+
+rbind(observed  = stats_fun(duration2),
+      simulated = stats_fun(sim_calls$duration)) |> round(3)
+```
+
+The mean number of calls per day and the duration quantiles match. The
+number of calls per day varies more in the simulation (sd about 1.25) than in
+the data (sd 0.86 over 21 days, always 8 to 11 calls). Treating the gaps as
+iid, as the case tells us to, therefore gives slightly more day-to-day
+variation than the data show, which makes the simulation a little
+pessimistic (more busy days). With only 21 days, the observed sd is itself
+uncertain, so we keep the iid assumption but mention this in the report.
+
