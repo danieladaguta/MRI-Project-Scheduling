@@ -63,4 +63,4 @@ by the scripts and not committed.
 
 ## Authors and tools
 
-Part II: [my name]. Code written with the help of Claude Code; design choices and understanding made and ensured by me.
+Part II: Sem. Code written with the help of Claude Code; design choices and understanding made and ensured by me.
