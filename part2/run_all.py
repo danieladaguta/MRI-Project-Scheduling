@@ -118,8 +118,13 @@ def run_study(number, analyse_only):
 
 
 def check_slots():
-    """Compare the study 2 old-policy slot choice with config.SLOTS_MIN; False (stop) if they differ."""
+    """Compare the study 2 old-policy slot choice with config.SLOTS_MIN; False (stop) if they differ or study 2 never ran."""
     header("check: study 2 slot choice vs config.SLOTS_MIN")
+    if not os.path.exists(CHOICE_PATH):            # e.g. a fresh download: study 2 has not run yet
+        say(f"  Study 2 has not been run yet: {CHOICE_PATH} does not exist.")
+        say("  Run study 2 first, for example:  python run_all.py --from 2")
+        say("  Stopping here, so studies 3 and 4 are not run without a checked slot choice.")
+        return False
     choice = pd.read_csv(CHOICE_PATH)
     chosen = {}                                    # patient type -> chosen slot in minutes, None if nothing qualified
     for ptype in config.PATIENT_TYPES:
