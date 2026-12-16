@@ -1,0 +1,15 @@
+# Python bytecode and caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local environments and editor settings
+.venv/
+.vscode/
+
+# Simulation output (regenerated, not committed)
+results/
+
+# Frozen copies of results/ for comparison (regenerable)
+results_placeholder/
+results_baseline/
